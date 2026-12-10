@@ -217,7 +217,7 @@ class VigiaService : Service() {
 
         // A notificação acompanha o painel.
         escopo.launch {
-            Painel.visao.map { Triple(it.conexao, it.modoAtual, it.correcoes) }.distinctUntilChanged().collect {
+            Painel.visao.map { Triple(it.conexao, it.modo, it.correcoes) }.distinctUntilChanged().collect {
                 atualizarNotificacao()
             }
         }
@@ -263,7 +263,7 @@ class VigiaService : Service() {
             a2dp?.let { ad.closeProfileProxy(BluetoothProfile.A2DP, it) }
             headset?.let { ad.closeProfileProxy(BluetoothProfile.HEADSET, it) }
         }
-        Painel.conexao("Parado", false)
+        Painel.conexao("Parado", Etapa.Parado)
         super.onDestroy()
     }
 
@@ -290,20 +290,23 @@ class VigiaService : Service() {
         while (escopo.isActive) {
             val d = dispositivoEscolhido()
             if (d == null) {
-                Painel.conexao(
-                    if (adaptador?.isEnabled == true) "Escolha o fone no app" else "Bluetooth desligado", false,
-                )
+                if (adaptador?.isEnabled == true) {
+                    Painel.conexao("Escolha o fone no app", Etapa.SemFone)
+                } else {
+                    Painel.conexao("Bluetooth desligado", Etapa.BluetoothDesligado)
+                }
                 esperar(10 * 60_000L)
                 continue
             }
             val nome = d.name ?: d.address
             if (foneConectado(d) == false) {
-                Painel.conexao("Esperando o $nome conectar", false)
+                Painel.conexao("Esperando o $nome conectar", Etapa.Esperando)
+                Painel.canalOcupado(false)
                 falhas = 0
                 esperar(10 * 60_000L)
                 continue
             }
-            Painel.conexao("Conectando ao $nome…", false)
+            Painel.conexao("Conectando ao $nome…", Etapa.Conectando)
             val s = Sessao(d, nome)
             try {
                 s.rodar()
@@ -317,11 +320,13 @@ class VigiaService : Service() {
             // respondido. Uma sessão boa zera a espera, senão toda queda alongaria a próxima reconexão.
             if (s.respondeu) {
                 falhas = 0
+                Painel.canalOcupado(false)
             } else if (++falhas == 2) {
                 Painel.log("Se o app soundcore estiver aberto, force a parada dele: ele pode estar segurando o canal")
+                Painel.canalOcupado(true)
             }
             sessao = null
-            Painel.conexao("Esperando o $nome", false)
+            Painel.conexao("Sem canal com o $nome", Etapa.NovaTentativa)
             esperar(listOf(5_000L, 20_000L, 60_000L, 180_000L)[minOf(falhas, 3)])
         }
     }
@@ -347,7 +352,7 @@ class VigiaService : Service() {
             sessao = this
             try {
                 withContext(Dispatchers.IO) { s.connect() }
-                Painel.conexao("Conectado ao $nome", true)
+                Painel.conexao("Conectado ao $nome", Etapa.Conectado)
                 Painel.log("Conectado ao $nome")
                 consulta = escopo.launch {
                     while (true) {
@@ -363,6 +368,7 @@ class VigiaService : Service() {
                         val n = withContext(Dispatchers.IO) { entrada.read(buffer) }
                         if (n < 0) throw IOException("o fone fechou o canal")
                         for (p in leitor.alimentar(buffer, n)) {
+                            if (!respondeu) Painel.canalOcupado(false)
                             respondeu = true
                             tratar(p)
                         }
@@ -426,7 +432,7 @@ class VigiaService : Service() {
 
         private fun recebeu(m: ModosSom, origem: String) {
             if (m != ultimo) {
-                Painel.modo(m.descricao())
+                Painel.modo(m)
                 if (origem != "confirmado" || ultimo == null) Painel.log("Fone: ${m.descricao()} ($origem)")
             }
             ultimo = m
@@ -449,10 +455,13 @@ class VigiaService : Service() {
                     delay(esperaMs)
                     val m = ultimo ?: return@launch
                     val agora = System.currentTimeMillis()
-                    when (val d = guardiao.avaliar(m, config.nivel, agora, config.pausadoAteMs)) {
+                    val d = guardiao.avaliar(m, config.nivel, agora, config.pausadoAteMs)
+                    if (d !is Guardiao.Decisao.Freado) Painel.freado(0)
+                    when (d) {
                         Guardiao.Decisao.JaEsta -> Unit
                         Guardiao.Decisao.Pausado -> agendar(config.pausadoAteMs - agora + 200)
                         is Guardiao.Decisao.Freado -> {
+                            Painel.freado(d.ateMs)
                             Painel.log("O fone está insistindo em ${m.descricao()}; tento de novo às ${horaMinuto(d.ateMs)}")
                             agendar(d.ateMs - agora + 200)
                         }
@@ -460,7 +469,7 @@ class VigiaService : Service() {
                             enviado = d.alvo
                             escrever(Soundcore.montar(Soundcore.DEFINIR_MODOS_SOM, d.alvo.bytes()))
                             guardiao.registrarCorrecao(agora)
-                            Painel.contarCorrecao()
+                            Painel.contarCorrecao(m, d.alvo)
                             Painel.log("Corrigido: ${m.descricao()} → ${d.alvo.descricao()}")
                             if (!estadoIlegivel) {
                                 delay(1_500)
@@ -485,7 +494,7 @@ class VigiaService : Service() {
             else -> "ANC travado no nível ${config.nivel}"
         }
         val texto = listOfNotNull(
-            v.modoAtual?.let { "Agora: $it" },
+            v.modo?.let { "Agora: ${it.descricao()}" },
             v.correcoes.takeIf { it > 0 }?.let { "$it correç${if (it == 1) "ão" else "ões"}" },
         ).joinToString(" · ")
         return NotificationCompat.Builder(this, CANAL)

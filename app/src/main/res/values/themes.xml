@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Tema" parent="android:Theme.Material.NoActionBar" />
+    <!-- Claro/escuro conforme o sistema: a janela já abre na cor certa, sem piscar antes do Compose. -->
+    <style name="Tema" parent="android:Theme.Material.Light.NoActionBar" />
 </resources>
