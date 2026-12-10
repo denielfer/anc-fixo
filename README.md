@@ -11,9 +11,13 @@ de modo — ou que a consulta periódica de segurança (a cada 3 min; desligada 
 - **Freio**: se o fone insistir (4 correções em 1 min, ex.: um lado fora do ouvido), espera em vez de brigar.
 - Religa sozinho depois de reiniciar o celular, se estava ligado.
 
+Não usa internet (nem pede a permissão): só Bluetooth, notificação e serviço em primeiro plano.
+Precisa de Android 8 ou mais novo. Projeto independente, sem ligação com a Anker/soundcore.
+
 ## Protocolo
 
-Do projeto aberto [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) (`lib/src/devices/soundcore/a3957`):
+Documentado pelo projeto aberto [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) (`lib/src/devices/soundcore/a3957`),
+usado só como referência do formato dos pacotes:
 
 | | bytes |
 |---|---|
@@ -35,11 +39,18 @@ Precisa de um JDK 17+ (`JAVA_HOME`) e do Android SDK (`sdk.dir` em `local.proper
 adb install -r app\build\outputs\apk\release\app-release.apk
 ```
 
-O release é assinado com a chave de debug (uso pessoal).
+Não há APK publicado: compile e instale você mesmo. O release é assinado com a chave de debug da sua
+máquina para poder ser instalado direto, sem loja. Se for atualizar um APK assinado por outra chave,
+desinstale o antigo antes.
 
 ## Limites
 
 - Só um app costuma conseguir abrir o canal do fone: se não conectar, force a parada do app soundcore.
 - Não dá para distinguir "fone mudou sozinho" de "eu segurei o toque para trocar": use a pausa.
-- Os deslocamentos vêm do OpenSCQ30 (firmware 03.90). Se o firmware mudar o formato do estado, o app avisa no
-  registro e segue só pelos avisos `06 01`.
+- Feito e testado só com o Liberty 5 (A3957). Outros modelos da Soundcore usam outro formato de estado.
+- Os deslocamentos vêm do OpenSCQ30 (firmware 03.90) e continuam valendo no firmware 04.90. Se o firmware
+  mudar o formato do estado, o app avisa no registro e segue só pelos avisos `06 01`.
+
+## Licença
+
+[MIT](LICENSE).
