@@ -20,7 +20,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8: o APK cai de ~8 MB para ~1-2 MB e o Compose roda otimizado.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             // Uso pessoal: assina o release com a chave de debug para poder instalar direto.
             signingConfig = signingConfigs.getByName("debug")
         }

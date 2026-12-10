@@ -53,9 +53,12 @@ object Soundcore {
         return saida
     }
 
-    fun checksum(dados: ByteArray, ate: Int = dados.size): Byte {
+    fun checksum(dados: ByteArray, ate: Int = dados.size): Byte = checksumDoTrecho(dados, 0, ate)
+
+    /** Checksum de `dados[de until ate]`. */
+    internal fun checksumDoTrecho(dados: ByteArray, de: Int, ate: Int): Byte {
         var soma = 0
-        for (i in 0 until ate) soma += dados[i].toInt() and 0xFF
+        for (i in de until ate) soma += dados[i].toInt() and 0xFF
         return (soma and 0xFF).toByte()
     }
 
@@ -71,49 +74,75 @@ class Pacote(val comando: Comando, val corpo: ByteArray)
 /**
  * Junta os pedaços que chegam do socket e devolve os pacotes inteiros.
  * Lixo, pacote com checksum errado ou tamanho absurdo: descarta e procura o próximo prefixo.
+ *
+ * Os bytes ficam num buffer reaproveitado, com [inicio]/[fim] marcando o trecho ainda não consumido:
+ * consumir um pacote ou pular lixo só anda o índice, sem copiar o resto do buffer.
  */
 class LeitorPacotes {
-    private var buffer = ByteArray(0)
+    private var buffer = ByteArray(1024)
+    private var inicio = 0 // primeiro byte ainda não consumido
+    private var fim = 0 // logo depois do último byte guardado
 
     fun alimentar(dados: ByteArray, n: Int = dados.size): List<Pacote> {
-        buffer += dados.copyOf(n)
-        val saida = mutableListOf<Pacote>()
+        guardar(dados, n)
+        var saida: MutableList<Pacote>? = null
         while (true) {
-            val inicio = indiceDoPrefixo(0)
-            if (inicio < 0) {
+            val achou = indiceDoPrefixo(inicio)
+            if (achou < 0) {
                 // guarda só o finzinho, que pode ser o começo de um prefixo partido
-                val manter = minOf(buffer.size, Soundcore.PREFIXO_ENTRADA.size - 1)
-                buffer = buffer.copyOfRange(buffer.size - manter, buffer.size)
-                return saida
+                inicio = maxOf(inicio, fim - (Soundcore.PREFIXO_ENTRADA.size - 1))
+                break
             }
-            if (inicio > 0) buffer = buffer.copyOfRange(inicio, buffer.size)
-            if (buffer.size < 9) return saida
-            val tamanho = (buffer[7].toInt() and 0xFF) or ((buffer[8].toInt() and 0xFF) shl 8)
-            if (tamanho < 10 || tamanho > 4096) {
-                buffer = buffer.copyOfRange(1, buffer.size)
+            inicio = achou
+            val disponivel = fim - inicio
+            if (disponivel < 9) break
+            val tamanho = byte(7) or (byte(8) shl 8)
+            if (tamanho < 10 || tamanho > TAMANHO_MAXIMO) {
+                inicio++
                 continue
             }
-            if (buffer.size < tamanho) return saida
-            if (Soundcore.checksum(buffer, tamanho - 1) != buffer[tamanho - 1]) {
-                buffer = buffer.copyOfRange(1, buffer.size)
+            if (disponivel < tamanho) break
+            if (Soundcore.checksumDoTrecho(buffer, inicio, inicio + tamanho - 1) != buffer[inicio + tamanho - 1]) {
+                inicio++
                 continue
             }
-            val comando = Comando(buffer[5].toInt() and 0xFF, buffer[6].toInt() and 0xFF)
-            saida += Pacote(comando, buffer.copyOfRange(9, tamanho - 1))
-            buffer = buffer.copyOfRange(tamanho, buffer.size)
+            val pacote = Pacote(Comando(byte(5), byte(6)), buffer.copyOfRange(inicio + 9, inicio + tamanho - 1))
+            (saida ?: mutableListOf<Pacote>().also { saida = it }).add(pacote)
+            inicio += tamanho
         }
+        return saida ?: emptyList()
+    }
+
+    private fun byte(i: Int) = buffer[inicio + i].toInt() and 0xFF
+
+    /** Põe os bytes novos no fim; antes, puxa o pendente para o começo ou cresce se não couber. */
+    private fun guardar(dados: ByteArray, n: Int) {
+        if (fim + n > buffer.size) {
+            val pendente = fim - inicio
+            val destino = if (pendente + n > buffer.size) ByteArray(maxOf(buffer.size * 2, pendente + n)) else buffer
+            buffer.copyInto(destino, 0, inicio, fim)
+            buffer = destino
+            inicio = 0
+            fim = pendente
+        }
+        dados.copyInto(buffer, fim, 0, n)
+        fim += n
     }
 
     private fun indiceDoPrefixo(de: Int): Int {
         val p = Soundcore.PREFIXO_ENTRADA
         var i = de
-        while (i + p.size <= buffer.size) {
+        while (i + p.size <= fim) {
             var ok = true
             for (j in p.indices) if (buffer[i + j] != p[j]) { ok = false; break }
             if (ok) return i
             i++
         }
         return -1
+    }
+
+    private companion object {
+        const val TAMANHO_MAXIMO = 4096
     }
 }
 
