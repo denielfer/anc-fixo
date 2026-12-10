@@ -88,6 +88,46 @@ class SoundcoreTest {
     }
 
     @Test
+    fun leitorAguentaByteAByteEPacoteMaiorQueOBuffer() {
+        // Corpo de 3000 bytes: maior que o buffer inicial (1024), obriga o leitor a crescer.
+        val grande = entrada(Soundcore.PEDIR_ESTADO, ByteArray(3000) { (it % 251).toByte() })
+        val aviso = entrada(Soundcore.AVISO_MODOS_SOM, b(0x00, 0x50, 0, 0, 0, 0, 0))
+        val tudo = b(0x11, 0x22) + grande + b(0x09, 0xFF) + aviso
+        val leitor = LeitorPacotes()
+        val pacotes = mutableListOf<Pacote>()
+        for (x in tudo) pacotes += leitor.alimentar(byteArrayOf(x))
+        assertEquals(listOf(Soundcore.PEDIR_ESTADO, Soundcore.AVISO_MODOS_SOM), pacotes.map { it.comando })
+        assertArrayEquals(ByteArray(3000) { (it % 251).toByte() }, pacotes[0].corpo)
+    }
+
+    @Test
+    fun leitorReaproveitaOBufferEmMuitasLeituras() {
+        // Muitos pacotes em pedaços de 7 bytes: o buffer é compactado várias vezes sem perder nada.
+        val leitor = LeitorPacotes()
+        val pedaco = ByteArray(1024)
+        var lidos = 0
+        val um = entrada(Soundcore.AVISO_MODOS_SOM, b(0x02, 0x30, 0, 0, 0, 0, 0))
+        val fluxo = (1..500).fold(ByteArray(0)) { acc, _ -> acc + um }
+        var i = 0
+        while (i < fluxo.size) {
+            val n = minOf(7, fluxo.size - i)
+            fluxo.copyInto(pedaco, 0, i, i + n)
+            lidos += leitor.alimentar(pedaco, n).size
+            i += n
+        }
+        assertEquals(500, lidos)
+    }
+
+    @Test
+    fun leitorPulaTamanhoAbsurdoSemPerderOPacoteSeguinte() {
+        val absurdo = Soundcore.PREFIXO_ENTRADA + b(0x06, 0x01, 0xFF, 0xFF)
+        val bom = entrada(Soundcore.AVISO_MODOS_SOM, b(0x01, 0x50, 0, 0, 0, 0, 0))
+        val pacotes = LeitorPacotes().alimentar(absurdo + bom)
+        assertEquals(1, pacotes.size)
+        assertEquals(ModosSom.TRANSPARENTE, ModosSom.ler(pacotes[0].corpo)!!.ambiente)
+    }
+
+    @Test
     fun escolheUuidDoFabricanteSeAnunciado() {
         val fab = UUID.fromString("0cf12d31-fac3-4553-bd80-d6832e73b952")
         val outro = UUID.fromString("0000110b-0000-1000-8000-00805f9b34fb")

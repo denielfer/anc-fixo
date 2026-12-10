@@ -1,9 +1,11 @@
 package br.ancfixo
 
 import android.content.Context
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import android.content.SharedPreferences
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -27,7 +29,25 @@ class Config(context: Context) {
     var pausadoAteMs: Long
         get() = p.getLong("pausadoAte", 0)
         set(v) = p.edit().putLong("pausadoAte", v).apply()
+
+    /**
+     * Chama [aoMudar] (na thread principal) quando qualquer preferência mudar, inclusive pelo serviço
+     * (pausa pela notificação, desligou por falta de permissão). Devolve a função que cancela.
+     */
+    fun observar(aoMudar: () -> Unit): () -> Unit {
+        val ouvinte = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> aoMudar() }
+        p.registerOnSharedPreferenceChangeListener(ouvinte)
+        return { p.unregisterOnSharedPreferenceChangeListener(ouvinte) }
+    }
 }
+
+// DateTimeFormatter é imutável e seguro entre threads (SimpleDateFormat não é, e o log vem de duas threads).
+private val HORA_MINUTO: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+private val HORA_SEGUNDO: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+/** "HH:mm" no fuso do celular. */
+fun horaMinuto(ms: Long): String =
+    Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(HORA_MINUTO)
 
 /** O que o serviço mostra para a tela (mesmo processo, então um StateFlow basta). */
 object Painel {
@@ -42,8 +62,6 @@ object Painel {
     private val _visao = MutableStateFlow(Visao())
     val visao: StateFlow<Visao> = _visao
 
-    private val hora = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
-
     fun conexao(texto: String, conectado: Boolean) = _visao.update {
         it.copy(conexao = texto, conectado = conectado, modoAtual = if (conectado) it.modoAtual else null)
     }
@@ -52,7 +70,18 @@ object Painel {
 
     fun contarCorrecao() = _visao.update { it.copy(correcoes = it.correcoes + 1) }
 
-    fun log(texto: String) = _visao.update {
-        it.copy(log = (listOf("${hora.format(Date())}  $texto") + it.log).take(60))
+    private const val LINHAS_DO_LOG = 60
+
+    fun log(texto: String) {
+        // Formata fora do update: o bloco pode rodar de novo se outra thread mexer junto.
+        val linha = "${LocalTime.now().format(HORA_SEGUNDO)}  $texto"
+        _visao.update {
+            it.copy(
+                log = ArrayList<String>(LINHAS_DO_LOG).apply {
+                    add(linha)
+                    addAll(it.log.take(LINHAS_DO_LOG - 1))
+                },
+            )
+        }
     }
 }
