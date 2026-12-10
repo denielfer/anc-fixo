@@ -1,0 +1,45 @@
+# ANC Fixo
+
+App Android que mantém o **soundcore Liberty 5** (A3957) em **ANC manual no nível escolhido** (padrão 5).
+
+O fone, ao tirar e pôr de volta no ouvido (detecção de uso), às vezes volta em transparente ou em outro nível.
+O app fica em primeiro plano, conectado ao canal serial (RFCOMM) do fone. Toda vez que o fone avisa que mudou
+de modo — ou que a consulta periódica (a cada 45 s) mostra outro modo — ele espera 1,5 s e manda de volta
+`ANC manual N`, mantendo os outros ajustes (redução de vento, tipo de transparência).
+
+- **Pausar 15 min** (na notificação ou no app): quando você quer o transparente de propósito.
+- **Freio**: se o fone insistir (4 correções em 1 min, ex.: um lado fora do ouvido), espera em vez de brigar.
+- Religa sozinho depois de reiniciar o celular, se estava ligado.
+
+## Protocolo
+
+Do projeto aberto [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) (`lib/src/devices/soundcore/a3957`):
+
+| | bytes |
+|---|---|
+| pacote saída | `08 EE 00 00 00` + comando(2) + tamanho total u16 LE + corpo + soma de 8 bits |
+| pacote entrada | `09 FF 00 00 01` + … (mesmo formato) |
+| pedir estado | `01 01` (modo de som nos bytes 119–125 do corpo da resposta) |
+| aviso de modo | `06 01`, corpo de 7 bytes |
+| definir modo | `06 81`, corpo de 7 bytes |
+
+7 bytes de modo: ambiente (0 ANC, 1 transparente, 2 normal) · `nível manual << 4 | adaptativo` · transparência ·
+tipo de ANC (0 manual, 1 adaptativo, 2 transporte) · vento · sensibilidade · transporte.
+
+## Compilar
+
+Precisa de um JDK 17+ (`JAVA_HOME`) e do Android SDK (`sdk.dir` em `local.properties`, ou `ANDROID_HOME`).
+
+```powershell
+.\gradlew.bat testDebugUnitTest assembleRelease
+adb install -r app\build\outputs\apk\release\app-release.apk
+```
+
+O release é assinado com a chave de debug (uso pessoal).
+
+## Limites
+
+- Só um app costuma conseguir abrir o canal do fone: se não conectar, force a parada do app soundcore.
+- Não dá para distinguir "fone mudou sozinho" de "eu segurei o toque para trocar": use a pausa.
+- Os deslocamentos vêm do OpenSCQ30 (firmware 03.90). Se o firmware mudar o formato do estado, o app avisa no
+  registro e segue só pelos avisos `06 01`.
