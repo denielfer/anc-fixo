@@ -49,26 +49,59 @@ private val HORA_SEGUNDO: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm
 fun horaMinuto(ms: Long): String =
     Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(HORA_MINUTO)
 
+/** Em que pé está a conexão com o fone (a tela escolhe o texto e a ação de cada uma). */
+enum class Etapa {
+    Parado,
+    BluetoothDesligado,
+    SemFone, // nenhum fone escolhido, ou o escolhido não está mais pareado
+    Esperando, // fone desligado/longe
+    Conectando,
+    NovaTentativa, // o canal falhou ou caiu; tenta de novo daqui a pouco
+    Conectado,
+}
+
 /** O que o serviço mostra para a tela (mesmo processo, então um StateFlow basta). */
 object Painel {
     data class Visao(
         val conexao: String = "Parado",
-        val conectado: Boolean = false,
-        val modoAtual: String? = null,
+        val etapa: Etapa = Etapa.Parado,
+        /** Último modo que o fone informou (null fora de uma conexão). */
+        val modo: ModosSom? = null,
         val correcoes: Int = 0,
+        /** "14:02 · Transparente → ANC manual 5" */
+        val ultimaCorrecao: String? = null,
+        /** > 0 enquanto o freio segura as correções (o fone está insistindo). */
+        val freadoAteMs: Long = 0,
+        /** Várias tentativas seguidas sem resposta: provavelmente outro app segura o canal. */
+        val canalOcupado: Boolean = false,
         val log: List<String> = emptyList(),
-    )
+    ) {
+        val conectado: Boolean get() = etapa == Etapa.Conectado
+    }
 
     private val _visao = MutableStateFlow(Visao())
     val visao: StateFlow<Visao> = _visao
 
-    fun conexao(texto: String, conectado: Boolean) = _visao.update {
-        it.copy(conexao = texto, conectado = conectado, modoAtual = if (conectado) it.modoAtual else null)
+    fun conexao(texto: String, etapa: Etapa) = _visao.update {
+        val conectado = etapa == Etapa.Conectado
+        it.copy(
+            conexao = texto,
+            etapa = etapa,
+            modo = if (conectado) it.modo else null,
+            freadoAteMs = if (conectado) it.freadoAteMs else 0,
+        )
     }
 
-    fun modo(texto: String) = _visao.update { it.copy(modoAtual = texto) }
+    fun modo(m: ModosSom) = _visao.update { it.copy(modo = m) }
 
-    fun contarCorrecao() = _visao.update { it.copy(correcoes = it.correcoes + 1) }
+    fun contarCorrecao(de: ModosSom, para: ModosSom) {
+        val resumo = "${horaMinuto(System.currentTimeMillis())} · ${de.descricao()} → ${para.descricao()}"
+        _visao.update { it.copy(correcoes = it.correcoes + 1, ultimaCorrecao = resumo) }
+    }
+
+    fun freado(ateMs: Long) = _visao.update { it.copy(freadoAteMs = ateMs) }
+
+    fun canalOcupado(sim: Boolean) = _visao.update { it.copy(canalOcupado = sim) }
 
     private const val LINHAS_DO_LOG = 60
 
