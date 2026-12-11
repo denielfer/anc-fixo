@@ -23,6 +23,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -79,6 +80,7 @@ class VigiaService : Service() {
          * sem avisar. Relê o estado duas vezes: logo depois e quando ele já terminou de se acomodar.
          */
         private val RELEITURAS_AO_TOCAR_MS = longArrayOf(2_000L, 8_000L)
+        private const val ESPERA_RESPOSTA_RELEITURA_MS = 1_500L
 
         fun temPermissao(context: Context) = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
@@ -214,10 +216,11 @@ class VigiaService : Service() {
             addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
         }
-        ContextCompat.registerReceiver(this, receptor, filtro, ContextCompat.RECEIVER_NOT_EXPORTED)
+        // Broadcasts protegidos vindos de com.android.bluetooth: RECEIVER_EXPORTED garante entrega no Android 14+.
+        ContextCompat.registerReceiver(this, receptor, filtro, ContextCompat.RECEIVER_EXPORTED)
         ContextCompat.registerReceiver(
             this, receptorAudio, IntentFilter(BluetoothA2dp.ACTION_PLAYING_STATE_CHANGED),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
+            ContextCompat.RECEIVER_EXPORTED,
         )
         val ouvinte = object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(perfil: Int, proxy: BluetoothProfile) {
@@ -263,11 +266,14 @@ class VigiaService : Service() {
     /** O áudio do fone escolhido voltou a tocar: relê o modo, que pode ter mudado sem aviso. */
     private val receptorAudio = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (dispositivoDo(intent)?.address != config.mac) return
+            val mac = config.mac ?: return
+            if (dispositivoDo(intent)?.address != mac) return
             val estado = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
             if (estado != BluetoothA2dp.STATE_PLAYING) return
-            // Segura o processador até a última releitura sair (com a tela apagada ele dormiria no delay).
-            travaReleitura.acquire(RELEITURAS_AO_TOCAR_MS.last() + FOLGA_DA_TRAVA_MS)
+            // Segura o processador até a última releitura e sua resposta saírem (com a tela apagada ele dormiria no delay).
+            travaReleitura.acquire(
+                RELEITURAS_AO_TOCAR_MS.last() + ESPERA_RESPOSTA_RELEITURA_MS + FOLGA_DA_TRAVA_MS,
+            )
             escopo.launch {
                 val s = sessao
                 if (s != null) s.reler() else if (travaReleitura.isHeld) travaReleitura.release()
@@ -374,6 +380,7 @@ class VigiaService : Service() {
             private set
 
         private var socket: BluetoothSocket? = null
+        private var conectado = false
         private var ultimo: ModosSom? = null
         private var enviado: ModosSom? = null
         private var correcao: Job? = null
@@ -389,6 +396,7 @@ class VigiaService : Service() {
             sessao = this
             try {
                 withContext(Dispatchers.IO) { s.connect() }
+                conectado = true
                 Painel.conexao("Conectado ao $nome", Etapa.Conectado)
                 Painel.log("Conectado ao $nome")
                 consulta = escopo.launch {
@@ -397,25 +405,23 @@ class VigiaService : Service() {
                         delay(INTERVALO_CONSULTA_MS)
                     }
                 }
-                try {
-                    val leitor = LeitorPacotes()
-                    val buffer = ByteArray(1024)
-                    val entrada = s.inputStream
-                    while (true) {
-                        val n = withContext(Dispatchers.IO) { entrada.read(buffer) }
-                        if (n < 0) throw IOException("o fone fechou o canal")
-                        for (p in leitor.alimentar(buffer, n)) {
-                            if (!respondeu) Painel.canalOcupado(false)
-                            respondeu = true
-                            tratar(p)
-                        }
+                val leitor = LeitorPacotes()
+                val buffer = ByteArray(1024)
+                val entrada = s.inputStream
+                while (true) {
+                    val n = withContext(Dispatchers.IO) { entrada.read(buffer) }
+                    if (n < 0) throw IOException("o fone fechou o canal")
+                    for (p in leitor.alimentar(buffer, n)) {
+                        if (!respondeu) Painel.canalOcupado(false)
+                        respondeu = true
+                        tratar(p)
                     }
-                } finally {
-                    consulta?.cancel()
-                    releitura?.cancel()
-                    correcao?.cancel()
                 }
             } finally {
+                conectado = false
+                consulta?.cancel()
+                releitura?.cancel()
+                correcao?.cancel()
                 fechar()
                 if (sessao === this) sessao = null
                 Painel.log("Desconectado do $nome")
@@ -436,14 +442,16 @@ class VigiaService : Service() {
                 if (travaReleitura.isHeld) travaReleitura.release()
                 return
             }
+            Log.d("VigiaService", "Áudio voltou a tocar; agendando releitura do modo")
             releitura = escopo.launch {
                 try {
                     var passado = 0L
                     for (instante in RELEITURAS_AO_TOCAR_MS) {
                         delay(instante - passado)
                         passado = instante
-                        escrever(Soundcore.montar(Soundcore.PEDIR_ESTADO))
+                        if (conectado) escrever(Soundcore.montar(Soundcore.PEDIR_ESTADO))
                     }
+                    delay(ESPERA_RESPOSTA_RELEITURA_MS)
                 } finally {
                     // Uma releitura substituída por outra deixa a trava para a nova.
                     if (releitura === coroutineContext.job && travaReleitura.isHeld) travaReleitura.release()
@@ -452,6 +460,7 @@ class VigiaService : Service() {
         }
 
         private suspend fun escrever(dados: ByteArray) {
+            if (!conectado) return
             val s = socket ?: return
             try {
                 withContext(Dispatchers.IO) {
