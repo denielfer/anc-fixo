@@ -270,14 +270,19 @@ class VigiaService : Service() {
             if (dispositivoDo(intent)?.address != mac) return
             val estado = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
             if (estado != BluetoothA2dp.STATE_PLAYING) return
-            // Segura o processador até a última releitura e sua resposta saírem (com a tela apagada ele dormiria no delay).
-            travaReleitura.acquire(
-                RELEITURAS_AO_TOCAR_MS.last() + ESPERA_RESPOSTA_RELEITURA_MS + FOLGA_DA_TRAVA_MS,
-            )
-            escopo.launch {
-                val s = sessao
-                if (s != null) s.reler() else if (travaReleitura.isHeld) travaReleitura.release()
-            }
+            pedirReleitura()
+        }
+    }
+
+    /** Relê o modo na sessão aberta (se houver), segurando o processador até as releituras terminarem. */
+    private fun pedirReleitura() {
+        // Segura o processador até a última releitura e sua resposta saírem (com a tela apagada ele dormiria no delay).
+        travaReleitura.acquire(
+            RELEITURAS_AO_TOCAR_MS.last() + ESPERA_RESPOSTA_RELEITURA_MS + FOLGA_DA_TRAVA_MS,
+        )
+        escopo.launch {
+            val s = sessao
+            if (s != null) s.reler() else if (travaReleitura.isHeld) travaReleitura.release()
         }
     }
 
@@ -405,6 +410,9 @@ class VigiaService : Service() {
                         delay(INTERVALO_CONSULTA_MS)
                     }
                 }
+                // Se o áudio começou a tocar antes do canal abrir, o aviso de "tocando" já passou (sem sessão
+                // para reler); faz a releitura agora para cobrir o fone se acomodando nos primeiros segundos.
+                if ((a2dp as? BluetoothA2dp)?.isA2dpPlaying(dispositivo) == true) pedirReleitura()
                 val leitor = LeitorPacotes()
                 val buffer = ByteArray(1024)
                 val entrada = s.inputStream
@@ -488,6 +496,7 @@ class VigiaService : Service() {
                         // Se a consulta nunca foi legível, ela só gasta bateria (do celular e do fone).
                         val pararDeConsultar = !estadoLegivel
                         if (pararDeConsultar) consulta?.cancel()
+                        releitura?.cancel() // sem estado legível, reler não adianta
                         Painel.log(
                             "Estado com formato diferente (${p.corpo.size} bytes, [$trecho]); sigo só pelos avisos" +
                                 if (pararDeConsultar) " e paro de consultar" else "",

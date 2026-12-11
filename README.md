@@ -6,6 +6,8 @@ O fone, ao tirar e pôr de volta no ouvido (detecção de uso), às vezes volta 
 O app fica em primeiro plano, conectado ao canal serial (RFCOMM) do fone. Toda vez que o fone avisa que mudou
 de modo — ou que a consulta periódica de segurança (a cada 3 min; desligada se o formato do estado não for reconhecido) mostra outro modo — ele espera 1,5 s e manda de volta
 `ANC manual N`, mantendo os outros ajustes (redução de vento, tipo de transparência).
+Como o fone às vezes muda de modo sem avisar ao voltar a tocar (despausar, pôr de volta no ouvido), o app
+também relê o estado 2 s e 8 s depois que o áudio do fone começa a tocar.
 
 - **Pausar 15 min** (na notificação ou no app): quando você quer o transparente de propósito.
 - **Freio**: se o fone insistir (4 correções em 1 min, ex.: um lado fora do ouvido), espera em vez de brigar.
