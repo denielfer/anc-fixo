@@ -74,6 +74,12 @@ class VigiaService : Service() {
         private const val ESPERA_CURTA_MS = 5_000L
         private const val FOLGA_DA_TRAVA_MS = 3_500L
 
+        /**
+         * Quando o áudio volta a tocar (despausou, o fone voltou ao ouvido), o fone às vezes muda de modo
+         * sem avisar. Relê o estado duas vezes: logo depois e quando ele já terminou de se acomodar.
+         */
+        private val RELEITURAS_AO_TOCAR_MS = longArrayOf(2_000L, 8_000L)
+
         fun temPermissao(context: Context) = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
             PackageManager.PERMISSION_GRANTED
@@ -106,6 +112,13 @@ class VigiaService : Service() {
     private val trava: PowerManager.WakeLock by lazy {
         getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ancfixo:correcao")
+            .apply { setReferenceCounted(false) }
+    }
+
+    /** Separada de [trava]: a correção solta a dela ao terminar, e isso cortaria a releitura no meio. */
+    private val travaReleitura: PowerManager.WakeLock by lazy {
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ancfixo:releitura")
             .apply { setReferenceCounted(false) }
     }
 
@@ -202,6 +215,10 @@ class VigiaService : Service() {
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
         }
         ContextCompat.registerReceiver(this, receptor, filtro, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(
+            this, receptorAudio, IntentFilter(BluetoothA2dp.ACTION_PLAYING_STATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         val ouvinte = object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(perfil: Int, proxy: BluetoothProfile) {
                 if (perfil == BluetoothProfile.A2DP) a2dp = proxy else headset = proxy
@@ -237,13 +254,30 @@ class VigiaService : Service() {
         }
     }
 
+    private fun dispositivoDo(intent: Intent): BluetoothDevice? = if (Build.VERSION.SDK_INT >= 33) {
+        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+    } else {
+        @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+    }
+
+    /** O áudio do fone escolhido voltou a tocar: relê o modo, que pode ter mudado sem aviso. */
+    private val receptorAudio = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (dispositivoDo(intent)?.address != config.mac) return
+            val estado = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+            if (estado != BluetoothA2dp.STATE_PLAYING) return
+            // Segura o processador até a última releitura sair (com a tela apagada ele dormiria no delay).
+            travaReleitura.acquire(RELEITURAS_AO_TOCAR_MS.last() + FOLGA_DA_TRAVA_MS)
+            escopo.launch {
+                val s = sessao
+                if (s != null) s.reler() else if (travaReleitura.isHeld) travaReleitura.release()
+            }
+        }
+    }
+
     private val receptor = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            val dispositivo: BluetoothDevice? = if (Build.VERSION.SDK_INT >= 33) {
-                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-            } else {
-                @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-            }
+            val dispositivo = dispositivoDo(intent)
             if (dispositivo != null && dispositivo.address != config.mac) return
             // Dá um tempo para o fone terminar de subir os perfis antes de abrir o canal serial.
             escopo.launch {
@@ -258,7 +292,9 @@ class VigiaService : Service() {
         sessao?.fechar()
         escopo.cancel()
         if (trava.isHeld) trava.release()
+        if (travaReleitura.isHeld) travaReleitura.release()
         runCatching { unregisterReceiver(receptor) }
+        runCatching { unregisterReceiver(receptorAudio) }
         adaptador?.let { ad ->
             a2dp?.let { ad.closeProfileProxy(BluetoothProfile.A2DP, it) }
             headset?.let { ad.closeProfileProxy(BluetoothProfile.HEADSET, it) }
@@ -342,6 +378,7 @@ class VigiaService : Service() {
         private var enviado: ModosSom? = null
         private var correcao: Job? = null
         private var consulta: Job? = null
+        private var releitura: Job? = null
         private var estadoLegivel = false
         private var estadoIlegivel = false
 
@@ -375,6 +412,7 @@ class VigiaService : Service() {
                     }
                 } finally {
                     consulta?.cancel()
+                    releitura?.cancel()
                     correcao?.cancel()
                 }
             } finally {
@@ -386,6 +424,31 @@ class VigiaService : Service() {
 
         fun fechar() {
             runCatching { socket?.close() }
+        }
+
+        /**
+         * Pede o estado de novo nos instantes de [RELEITURAS_AO_TOCAR_MS]. Se o fone estiver fora do nível,
+         * a resposta passa por [recebeu] e a correção sai como sempre. Sem estado legível não há o que reler.
+         */
+        fun reler() {
+            releitura?.cancel()
+            if (estadoIlegivel) {
+                if (travaReleitura.isHeld) travaReleitura.release()
+                return
+            }
+            releitura = escopo.launch {
+                try {
+                    var passado = 0L
+                    for (instante in RELEITURAS_AO_TOCAR_MS) {
+                        delay(instante - passado)
+                        passado = instante
+                        escrever(Soundcore.montar(Soundcore.PEDIR_ESTADO))
+                    }
+                } finally {
+                    // Uma releitura substituída por outra deixa a trava para a nova.
+                    if (releitura === coroutineContext.job && travaReleitura.isHeld) travaReleitura.release()
+                }
+            }
         }
 
         private suspend fun escrever(dados: ByteArray) {
