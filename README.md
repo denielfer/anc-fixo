@@ -43,9 +43,21 @@ Precisa de um JDK 17+ (`JAVA_HOME`) e do Android SDK (`sdk.dir` em `local.proper
 adb install -r app\build\outputs\apk\release\app-release.apk
 ```
 
-Não há APK publicado: compile e instale você mesmo. O release é assinado com a chave de debug da sua
-máquina para poder ser instalado direto, sem loja. Se for atualizar um APK assinado por outra chave,
-desinstale o antigo antes.
+Sem chave própria, o release é assinado com a chave de debug da sua máquina para poder ser instalado direto,
+sem loja. Para assinar com a chave fixa (a mesma das releases), defina `ANCFIXO_KEYSTORE` (caminho do `.jks`)
+e `ANCFIXO_KEYSTORE_SENHA`. Se for atualizar um APK assinado por outra chave, desinstale o antigo antes.
+
+## Versões
+
+O workflow `.github/workflows/versao.yml` testa e compila cada PR para a `main`; a cada merge (push) na `main`
+ele gera uma release com o APK (`anc-fixo-vX.Y.Z.apk`), assinada com a chave fixa:
+
+- **Nome:** a próxima tag livre a partir de `versaoNome` em `gradle.properties` (0.1.2, 0.1.3…). Para pular
+  de versão (ex.: 0.2.0), mude `versaoNome`.
+- **Código:** o número de commits da `main`, para o Android sempre aceitar a atualização por cima.
+- **Chave:** secrets `ANCFIXO_KEYSTORE_BASE64` (o `.jks` em base64, alias `ancfixo`) e `ANCFIXO_KEYSTORE_SENHA`
+  (senha do arquivo e da chave). Sem eles o workflow só avisa e não publica nada.
+  Dá para gerar de novo pela aba Actions (**Run workflow**) depois de cadastrar os secrets.
 
 ## Limites
 

@@ -14,8 +14,22 @@ android {
         applicationId = "br.ancfixo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.1.2"
+        // Base em gradle.properties; o workflow de versão passa -PversaoCodigo/-PversaoNome com os da release.
+        versionCode = providers.gradleProperty("versaoCodigo").get().toInt()
+        versionName = providers.gradleProperty("versaoNome").get()
+    }
+
+    // Chave fixa de release (a mesma do workflow, via secrets): o APK novo instala por cima do antigo.
+    // Sem ela, o release é assinado com a chave de debug da máquina, como antes.
+    val chave = providers.environmentVariable("ANCFIXO_KEYSTORE").orNull
+    val senhaDaChave = providers.environmentVariable("ANCFIXO_KEYSTORE_SENHA").orNull
+    if (chave != null) {
+        signingConfigs.create("fixa") {
+            storeFile = file(chave)
+            storePassword = senhaDaChave
+            keyAlias = "ancfixo"
+            keyPassword = senhaDaChave
+        }
     }
 
     buildTypes {
@@ -24,8 +38,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // Uso pessoal: assina o release com a chave de debug para poder instalar direto.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (chave != null) "fixa" else "debug")
         }
     }
 
