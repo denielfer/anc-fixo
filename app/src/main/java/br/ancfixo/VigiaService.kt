@@ -20,9 +20,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -82,6 +85,18 @@ class VigiaService : Service() {
         private val RELEITURAS_AO_TOCAR_MS = longArrayOf(2_000L, 8_000L)
         private const val ESPERA_RESPOSTA_RELEITURA_MS = 1_500L
 
+        /**
+         * Pistas (pacotes espontâneos do fone, música voltando) em rajada reiniciam a releitura para ela sair
+         * depois da última; passado este tempo desde o começo da rajada, a releitura em curso vai até o fim.
+         */
+        private const val ADIAMENTO_MAXIMO_MS = 20_000L
+
+        /** Pacote que chega logo depois de uma escrita nossa é resposta a ela, não pista de que o fone mudou. */
+        private const val JANELA_DE_RESPOSTA_MS = 500L
+
+        /** Tempo para o estado de "música tocando" se acomodar depois de um player mudar. */
+        private const val ESPERA_MUSICA_MS = 500L
+
         fun temPermissao(context: Context) = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
             PackageManager.PERMISSION_GRANTED
@@ -105,6 +120,9 @@ class VigiaService : Service() {
     @Volatile private var sessao: Sessao? = null
     @Volatile private var a2dp: BluetoothProfile? = null
     @Volatile private var headset: BluetoothProfile? = null
+
+    private val audio: AudioManager by lazy { getSystemService(AudioManager::class.java) }
+    private var checagemMusica: Job? = null
 
     /**
      * Com a tela apagada e sem música, o processador pode dormir no meio da espera de 1,5 s e a correção
@@ -234,6 +252,7 @@ class VigiaService : Service() {
         }
         adaptador?.getProfileProxy(this, ouvinte, BluetoothProfile.A2DP)
         adaptador?.getProfileProxy(this, ouvinte, BluetoothProfile.HEADSET)
+        audio.registerAudioPlaybackCallback(ouvinteMusica, null)
 
         // A notificação acompanha o painel.
         escopo.launch {
@@ -274,16 +293,36 @@ class VigiaService : Service() {
         }
     }
 
+    /**
+     * Algum player começou ou parou. Pegar a música voltando pelo [AudioManager] cobre o caso em que o fone sai
+     * e volta rápido para o ouvido: o A2DP às vezes nem chega a sair de "tocando", e [receptorAudio] não avisa.
+     */
+    private val ouvinteMusica = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+            escopo.launch {
+                checagemMusica?.cancel()
+                checagemMusica = escopo.launch {
+                    delay(ESPERA_MUSICA_MS)
+                    if (audio.isMusicActive) sessao?.pista("música tocando")
+                }
+            }
+        }
+    }
+
     /** Relê o modo na sessão aberta (se houver), segurando o processador até as releituras terminarem. */
     private fun pedirReleitura() {
-        // Segura o processador até a última releitura e sua resposta saírem (com a tela apagada ele dormiria no delay).
-        travaReleitura.acquire(
-            RELEITURAS_AO_TOCAR_MS.last() + ESPERA_RESPOSTA_RELEITURA_MS + FOLGA_DA_TRAVA_MS,
-        )
+        segurarParaReleitura()
         escopo.launch {
             val s = sessao
             if (s != null) s.reler() else if (travaReleitura.isHeld) travaReleitura.release()
         }
+    }
+
+    /** Segura o processador até a última releitura e sua resposta saírem (com a tela apagada ele dormiria no delay). */
+    private fun segurarParaReleitura() {
+        travaReleitura.acquire(
+            RELEITURAS_AO_TOCAR_MS.last() + ESPERA_RESPOSTA_RELEITURA_MS + FOLGA_DA_TRAVA_MS,
+        )
     }
 
     private val receptor = object : BroadcastReceiver() {
@@ -306,6 +345,7 @@ class VigiaService : Service() {
         if (travaReleitura.isHeld) travaReleitura.release()
         runCatching { unregisterReceiver(receptor) }
         runCatching { unregisterReceiver(receptorAudio) }
+        runCatching { audio.unregisterAudioPlaybackCallback(ouvinteMusica) }
         adaptador?.let { ad ->
             a2dp?.let { ad.closeProfileProxy(BluetoothProfile.A2DP, it) }
             headset?.let { ad.closeProfileProxy(BluetoothProfile.HEADSET, it) }
@@ -391,6 +431,10 @@ class VigiaService : Service() {
         private var correcao: Job? = null
         private var consulta: Job? = null
         private var releitura: Job? = null
+        private var inicioReleituraMs = 0L
+        private var ultimaEscritaMs = 0L
+        private val comandosVistos = HashSet<Comando>()
+        private val filtroDePistas = FiltroDePistas()
         private var estadoLegivel = false
         private var estadoIlegivel = false
 
@@ -410,9 +454,9 @@ class VigiaService : Service() {
                         delay(INTERVALO_CONSULTA_MS)
                     }
                 }
-                // Se o áudio começou a tocar antes do canal abrir, o aviso de "tocando" já passou (sem sessão
-                // para reler); faz a releitura agora para cobrir o fone se acomodando nos primeiros segundos.
-                if ((a2dp as? BluetoothA2dp)?.isA2dpPlaying(dispositivo) == true) pedirReleitura()
+                // O canal costuma abrir logo depois de o fone sair do estojo ou voltar ao alcance, e ele às vezes
+                // muda de modo nos primeiros segundos sem avisar (e o aviso de "tocando", se houve, já passou).
+                pedirReleitura()
                 val leitor = LeitorPacotes()
                 val buffer = ByteArray(1024)
                 val entrada = s.inputStream
@@ -445,12 +489,14 @@ class VigiaService : Service() {
          * a resposta passa por [recebeu] e a correção sai como sempre. Sem estado legível não há o que reler.
          */
         fun reler() {
+            val emCurso = releitura?.isActive == true
             releitura?.cancel()
             if (estadoIlegivel) {
                 if (travaReleitura.isHeld) travaReleitura.release()
                 return
             }
-            Log.d("VigiaService", "Áudio voltou a tocar; agendando releitura do modo")
+            if (!emCurso) inicioReleituraMs = SystemClock.elapsedRealtime()
+            Log.d("VigiaService", "Agendando releitura do modo")
             releitura = escopo.launch {
                 try {
                     var passado = 0L
@@ -467,9 +513,24 @@ class VigiaService : Service() {
             }
         }
 
+        /**
+         * Sinal indireto de que o fone mudou (um lado saiu/voltou ao ouvido, música voltou a tocar): relê o modo,
+         * porque nessas horas ele às vezes troca de modo sem mandar o aviso `06 01`. Uma rajada de pistas adia a
+         * releitura até a última, mas só até [ADIAMENTO_MAXIMO_MS] (pistas sem fim não seguram o processador).
+         */
+        fun pista(motivo: String) {
+            if (!conectado || estadoIlegivel) return
+            val agora = SystemClock.elapsedRealtime()
+            if (releitura?.isActive == true && agora - inicioReleituraMs >= ADIAMENTO_MAXIMO_MS) return
+            Log.d("VigiaService", "Pista ($motivo)")
+            segurarParaReleitura()
+            reler()
+        }
+
         private suspend fun escrever(dados: ByteArray) {
             if (!conectado) return
             val s = socket ?: return
+            ultimaEscritaMs = SystemClock.elapsedRealtime()
             try {
                 withContext(Dispatchers.IO) {
                     s.outputStream.write(dados)
@@ -507,6 +568,21 @@ class VigiaService : Service() {
                     // O fone confirmou; nem sempre ele manda um aviso depois, então assume o que foi enviado.
                     enviado = null
                     recebeu(it, "confirmado")
+                }
+                else -> {
+                    // Pacote que o fone mandou por conta própria (estado dos lados, bateria, estojo…): costuma
+                    // vir quando um fone sai ou volta ao ouvido. O que chega logo após uma escrita é resposta.
+                    val agora = SystemClock.elapsedRealtime()
+                    if (agora - ultimaEscritaMs < JANELA_DE_RESPOSTA_MS) return
+                    if (comandosVistos.add(p.comando)) {
+                        Painel.log("Fone mandou ${p.comando} (${p.corpo.size} bytes); passo a reler o modo quando vier")
+                    }
+                    when (filtroDePistas.avaliar(p.comando, agora)) {
+                        FiltroDePistas.Resultado.Vale -> pista("pacote ${p.comando}")
+                        FiltroDePistas.Resultado.VirouRuido ->
+                            Painel.log("Fone manda ${p.comando} o tempo todo; deixo de reler por ele nesta conexão")
+                        FiltroDePistas.Resultado.Ruido -> Unit
+                    }
                 }
             }
         }
