@@ -50,14 +50,16 @@ e `ANCFIXO_KEYSTORE_SENHA`. Se for atualizar um APK assinado por outra chave, de
 ## Versões
 
 O workflow `.github/workflows/versao.yml` testa e compila cada PR para a `main`; a cada merge (push) na `main`
-ele gera uma release com o APK (`anc-fixo-vX.Y.Z.apk`), assinada com a chave fixa:
+ele gera o APK (`anc-fixo-vX.Y.Z.apk`), guarda como artefato da execução (aba Actions) e, com os secrets da
+chave fixa cadastrados, publica uma release com ele:
 
 - **Nome:** a próxima tag livre a partir de `versaoNome` em `gradle.properties` (0.1.2, 0.1.3…). Para pular
   de versão (ex.: 0.2.0), mude `versaoNome`.
 - **Código:** o número de commits da `main`, para o Android sempre aceitar a atualização por cima.
 - **Chave:** secrets `ANCFIXO_KEYSTORE_BASE64` (o `.jks` em base64, alias `ancfixo`) e `ANCFIXO_KEYSTORE_SENHA`
-  (senha do arquivo e da chave). Sem eles o workflow só avisa e não publica nada.
-  Dá para gerar de novo pela aba Actions (**Run workflow**) depois de cadastrar os secrets.
+  (senha do arquivo e da chave). Sem eles não há release: o APK sai só como artefato, assinado com uma chave
+  temporária que muda a cada execução, então é preciso desinstalar o app antes de instalar.
+  Dá para gerar de novo pela aba Actions (**Run workflow**).
 
 ## Limites
 

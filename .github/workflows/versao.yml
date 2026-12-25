@@ -1,6 +1,7 @@
 name: Versão
 
-# PR para a main: testa e compila. Merge (push) na main: gera uma release nova com o APK.
+# PR para a main: testa e compila. Merge (push) na main ou Run workflow: gera o APK como artefato da execução.
+# Na main, com os secrets da chave fixa cadastrados, publica também uma release com ele.
 on:
   pull_request:
     branches: [main]
@@ -44,7 +45,7 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.ANCFIXO_KEYSTORE_BASE64 }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::warning::Faltam os secrets ANCFIXO_KEYSTORE_BASE64 e ANCFIXO_KEYSTORE_SENHA; nenhuma release gerada."
+            echo "::warning::Faltam os secrets ANCFIXO_KEYSTORE_BASE64 e ANCFIXO_KEYSTORE_SENHA; o APK sai só como artefato, assinado com uma chave temporária (para instalar, desinstale o app antes)."
             echo "ok=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -53,7 +54,6 @@ jobs:
 
       - name: Número da versão
         id: versao
-        if: steps.chave.outputs.ok == 'true'
         run: |
           base=$(grep '^versaoNome=' gradle.properties | cut -d= -f2)
           IFS=. read -r maior menor correcao <<< "$base"
@@ -70,32 +70,40 @@ jobs:
           echo "Versão $nome (código $codigo)"
 
       - uses: actions/setup-java@v4
-        if: steps.chave.outputs.ok == 'true'
         with:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-        if: steps.chave.outputs.ok == 'true'
 
       - name: Testar e compilar
-        if: steps.chave.outputs.ok == 'true'
         env:
-          ANCFIXO_KEYSTORE: ${{ runner.temp }}/ancfixo.jks
-          ANCFIXO_KEYSTORE_SENHA: ${{ secrets.ANCFIXO_KEYSTORE_SENHA }}
-        run: >-
-          ./gradlew testDebugUnitTest assembleRelease
-          -PversaoNome=${{ steps.versao.outputs.nome }}
-          -PversaoCodigo=${{ steps.versao.outputs.codigo }}
+          CHAVE_OK: ${{ steps.chave.outputs.ok }}
+          SENHA: ${{ secrets.ANCFIXO_KEYSTORE_SENHA }}
+          NOME: ${{ steps.versao.outputs.nome }}
+          CODIGO: ${{ steps.versao.outputs.codigo }}
+        run: |
+          # Sem a chave fixa, o Gradle assina com a chave de debug criada nesta máquina.
+          if [ "$CHAVE_OK" = true ]; then
+            export ANCFIXO_KEYSTORE="$RUNNER_TEMP/ancfixo.jks"
+            export ANCFIXO_KEYSTORE_SENHA="$SENHA"
+          fi
+          ./gradlew testDebugUnitTest assembleRelease -PversaoNome="$NOME" -PversaoCodigo="$CODIGO"
+          cp app/build/outputs/apk/release/app-release.apk "anc-fixo-v$NOME.apk"
+
+      - name: Guardar o APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: anc-fixo-v${{ steps.versao.outputs.nome }}
+          path: anc-fixo-v${{ steps.versao.outputs.nome }}.apk
+          if-no-files-found: error
 
       - name: Publicar release
-        if: steps.chave.outputs.ok == 'true'
+        if: steps.chave.outputs.ok == 'true' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           NOME: ${{ steps.versao.outputs.nome }}
         run: |
-          apk="anc-fixo-v$NOME.apk"
-          cp app/build/outputs/apk/release/app-release.apk "$apk"
-          gh release create "v$NOME" "$apk" \
+          gh release create "v$NOME" "anc-fixo-v$NOME.apk" \
             --target "$GITHUB_SHA" \
             --title "ANC Fixo $NOME" \
             --generate-notes
