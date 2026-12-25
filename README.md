@@ -16,7 +16,23 @@ O primeiro pacote de cada tipo aparece no registro; um tipo que chega o tempo to
 - Religa sozinho depois de reiniciar o celular, se estava ligado.
 
 Não usa internet (nem pede a permissão): só Bluetooth, notificação e serviço em primeiro plano.
-Precisa de Android 8 ou mais novo. Projeto independente, sem ligação com a Anker/soundcore.
+Precisa de Android 8 ou mais novo. Projeto independente, sem ligação com a Anker/soundcore;
+"soundcore" é marca da Anker, citada só para dizer com qual fone o app funciona.
+
+## Como usar
+
+Ainda não há release publicada: compile e instale (veja [Compilar](#compilar)).
+
+1. Pareie o fone nas configurações de Bluetooth do Android.
+2. Abra o app e aceite o que o Android pedir (Bluetooth no Android 12+, notificações no 13+). Se faltar a permissão
+   de Bluetooth, use o botão **Permitir** do cartão do topo.
+3. Em **Fone**, confira se o Liberty 5 está escolhido (o app já marca um aparelho com "Liberty" no nome) e, em
+   **Nível do ANC**, escolha o nível de 1 a 5.
+4. Ligue o interruptor do cartão do topo.
+5. Se aparecer o aviso de bateria, toque em **Liberar**, para o Android não encerrar o app em segundo plano.
+
+O **Registro**, no fim da tela, mostra o que o app fez e ajuda a relatar um problema. Antes de publicar o texto
+copiado, confira: ele pode trazer o nome do fone ou, se o fone não tiver nome, o endereço Bluetooth dele.
 
 ## Protocolo
 
@@ -36,7 +52,8 @@ tipo de ANC (0 manual, 1 adaptativo, 2 transporte) · vento · sensibilidade · 
 
 ## Compilar
 
-Precisa de um JDK 17+ (`JAVA_HOME`) e do Android SDK (`sdk.dir` em `local.properties`, ou `ANDROID_HOME`).
+Precisa de um JDK 17 a 24 (`JAVA_HOME`; o Gradle 8.14 não roda em mais novos) e do Android SDK com a plataforma 36
+(`sdk.dir` em `local.properties`, ou `ANDROID_HOME`).
 
 ```powershell
 .\gradlew.bat testDebugUnitTest assembleRelease
@@ -69,6 +86,11 @@ chave fixa cadastrados, publica uma release com ele:
 - Os deslocamentos vêm do OpenSCQ30 (firmware 03.90) e continuam valendo no firmware 04.90. Se o firmware
   mudar o formato do estado, o app avisa no registro e segue só pelos avisos `06 01`.
 
-## Licença
+## Licença e créditos
 
-[MIT](LICENSE).
+O código é [MIT](LICENSE).
+
+- Os ícones vêm dos [Material Icons](https://github.com/google/material-design-icons), do Google, sob a
+  [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0); o do app é o de fone com um cadeado acrescentado.
+- O formato dos pacotes foi aprendido com o [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) (GPL-3.0), usado só
+  como referência; este projeto não inclui código dele.
