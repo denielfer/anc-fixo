@@ -24,8 +24,10 @@ Precisa de Android 8 ou mais novo. Projeto independente, sem ligação com a Ank
 Ainda não há release publicada: compile e instale (veja [Compilar](#compilar)).
 
 1. Pareie o fone nas configurações de Bluetooth do Android.
-2. Abra o app e toque em **Permitir** (Bluetooth e, no Android 13+, notificações).
-3. Em **Fone**, escolha o Liberty 5 e, em **Nível do ANC**, o nível de 1 a 5.
+2. Abra o app e aceite o que o Android pedir (Bluetooth no Android 12+, notificações no 13+). Se faltar a permissão
+   de Bluetooth, use o botão **Permitir** do cartão do topo.
+3. Em **Fone**, confira se o Liberty 5 está escolhido (o app já marca um aparelho com "Liberty" no nome) e, em
+   **Nível do ANC**, escolha o nível de 1 a 5.
 4. Ligue o interruptor do cartão do topo.
 5. Se aparecer o aviso de bateria, toque em **Liberar**, para o Android não encerrar o app em segundo plano.
 
