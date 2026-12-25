@@ -4,3 +4,11 @@ local.properties
 .idea/
 *.iml
 .kotlin/
+
+# Chave de assinatura: nunca vai para o repositório
+*.jks
+*.keystore
+*.p12
+keystore.properties
+
+.claude/
