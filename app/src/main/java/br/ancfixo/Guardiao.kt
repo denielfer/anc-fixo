@@ -34,4 +34,7 @@ class Guardiao(
     fun registrarCorrecao(agoraMs: Long) {
         correcoes.addLast(agoraMs)
     }
+
+    /** O usuário mudou o nível ou retomou: o freio é contra o fone insistindo, não contra o que ele pede. */
+    fun soltarFreio() = correcoes.clear()
 }

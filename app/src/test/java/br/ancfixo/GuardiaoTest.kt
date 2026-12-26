@@ -41,4 +41,17 @@ class GuardiaoTest {
         // passou um minuto da primeira: volta a corrigir
         assertEquals(true, g.avaliar(transparente, 5, 60_000, 0) is Decisao.Corrigir)
     }
+
+    @Test
+    fun trocarDeNivelMuitasVezesNaoFreia() {
+        val g = Guardiao(maxCorrecoes = 4, janelaMs = 60_000)
+        var atual = ModosSom(ModosSom.ANC, 5, 0, 0, ModosSom.MANUAL, 0, 0, 0)
+        for ((i, nivel) in listOf(4, 5, 4, 5, 3, 5, 1).withIndex()) {
+            g.soltarFreio()
+            val d = g.avaliar(atual, nivel, i * 1_000L, 0) as Guardiao.Decisao.Corrigir
+            g.registrarCorrecao(i * 1_000L)
+            atual = d.alvo
+            assertEquals(nivel, atual.ancManual)
+        }
+    }
 }
