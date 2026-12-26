@@ -80,7 +80,8 @@ chave fixa cadastrados, publica uma release com ele:
 
 ## Limites
 
-- Só um app costuma conseguir abrir o canal do fone: se não conectar, force a parada do app soundcore.
+- Só um app costuma conseguir abrir o canal do fone, e isso vale entre aparelhos: se não conectar, force a parada do
+  app soundcore e desligue o vigia no outro celular ou tablet ligado ao mesmo fone.
 - Não dá para distinguir "fone mudou sozinho" de "eu segurei o toque para trocar": use a pausa.
 - Feito e testado só com o Liberty 5 (A3957). Outros modelos da Soundcore usam outro formato de estado.
 - Os deslocamentos vêm do OpenSCQ30 (firmware 03.90) e continuam valendo no firmware 04.90. Se o firmware

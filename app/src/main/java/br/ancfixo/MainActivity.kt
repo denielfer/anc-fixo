@@ -371,7 +371,7 @@ private fun CartaoPrincipal(
         Situacao.SemConexao -> when {
             etapa == Etapa.BluetoothDesligado -> "Ligue o Bluetooth para o vigia funcionar."
             etapa == Etapa.SemFone -> "Não achei o fone escolhido entre os pareados."
-            canalOcupado -> "Outro app pode estar segurando o canal: force a parada do app soundcore."
+            canalOcupado -> "O canal está ocupado: pare o app soundcore, ou desligue o vigia no outro aparelho ligado ao fone."
             etapa == Etapa.NovaTentativa -> "Tento de novo daqui a pouco."
             etapa == Etapa.Conectando || etapa == Etapa.Parado -> "Abrindo o canal com o fone."
             else -> "Quando o fone conectar, o ANC fica travado sozinho."

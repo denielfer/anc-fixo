@@ -112,6 +112,7 @@ class VigiaService : Service() {
     private val escopo = CoroutineScope(SupervisorJob() + serial)
     private val acorde = Channel<Unit>(Channel.CONFLATED)
     private val guardiao = Guardiao()
+    private val reconexao = Reconexao() // só em [serial]
     private lateinit var config: Config
     private var laco: Job? = null
     private var fimDaPausa: Job? = null
@@ -214,12 +215,12 @@ class VigiaService : Service() {
                 config.pausadoAteMs = 0
                 Painel.log("Retomado")
                 escopo.launch {
-                    sessao?.agendar(0)
+                    reavaliar(0)
                     agendarFimDaPausa()
                 }
                 atualizarNotificacao()
             }
-            ACAO_REAVALIAR -> escopo.launch { sessao?.agendar(300) }
+            ACAO_REAVALIAR -> escopo.launch { reavaliar(300) }
             ACAO_RECONECTAR -> acorde.trySend(Unit)
         }
         config.ativo = true
@@ -303,7 +304,9 @@ class VigiaService : Service() {
                 checagemMusica?.cancel()
                 checagemMusica = escopo.launch {
                     delay(ESPERA_MUSICA_MS)
-                    if (audio.isMusicActive) sessao?.pista("música tocando")
+                    if (!audio.isMusicActive) return@launch
+                    val s = sessao
+                    if (s != null) s.pista("música tocando") else tentarPorPista()
                 }
             }
         }
@@ -314,8 +317,25 @@ class VigiaService : Service() {
         segurarParaReleitura()
         escopo.launch {
             val s = sessao
-            if (s != null) s.reler() else if (travaReleitura.isHeld) travaReleitura.release()
+            if (s != null) {
+                s.reler()
+            } else {
+                if (travaReleitura.isHeld) travaReleitura.release()
+                tentarPorPista()
+            }
         }
+    }
+
+    /** O usuário mudou o nível ou retomou: corrige já ou, sem canal, tenta abri-lo já (ao abrir, o nível vale). */
+    private fun reavaliar(esperaMs: Long) {
+        guardiao.soltarFreio()
+        val s = sessao
+        if (s != null) s.agendar(esperaMs) else acorde.trySend(Unit)
+    }
+
+    /** A música voltou e não há canal: não espera a próxima tentativa marcada. Roda em [serial]. */
+    private fun tentarPorPista() {
+        if (reconexao.aceitaPista(SystemClock.elapsedRealtime())) acorde.trySend(Unit)
     }
 
     /** Segura o processador até a última releitura e sua resposta saírem (com a tela apagada ele dormiria no delay). */
@@ -394,6 +414,7 @@ class VigiaService : Service() {
                 continue
             }
             Painel.conexao("Conectando ao $nome…", Etapa.Conectando)
+            reconexao.registrarTentativa(SystemClock.elapsedRealtime())
             val s = Sessao(d, nome)
             try {
                 s.rodar()
@@ -409,12 +430,12 @@ class VigiaService : Service() {
                 falhas = 0
                 Painel.canalOcupado(false)
             } else if (++falhas == 2) {
-                Painel.log("Se o app soundcore estiver aberto, force a parada dele: ele pode estar segurando o canal")
+                Painel.log("Outro app ou aparelho pode estar segurando o canal: o soundcore, ou o ANC Fixo em outro celular/tablet")
                 Painel.canalOcupado(true)
             }
             sessao = null
             Painel.conexao("Sem canal com o $nome", Etapa.NovaTentativa)
-            esperar(listOf(5_000L, 20_000L, 60_000L, 180_000L)[minOf(falhas, 3)])
+            esperar(reconexao.esperaMs(falhas))
         }
     }
 
